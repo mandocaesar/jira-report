@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useEffect, useRef, Suspense } from 'react';
+import { useState, useCallback, useEffect, useRef, Suspense, lazy } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import ContextBar from '@/components/ContextBar';
 import type { Sprint } from '@/types';
@@ -14,11 +14,23 @@ import SprintReport from '@/components/SprintReport';
 import WorklogReport from '@/components/WorklogReport';
 import CollapsibleSection from '@/components/CollapsibleSection';
 import DeliveryAccuracy from '@/components/sprint/DeliveryAccuracy';
-import FlowMetrics from '@/components/sprint/FlowMetrics';
 import ReportView from '@/components/report/ReportView';
 import PlanView from '@/components/plan/PlanView';
-import TrendsView from '@/components/trends/TrendsView';
 import { SprintReportData } from '@/types';
+import { Spinner } from '@/components/ui/Spinner';
+
+// Both pull in recharts (~550kB). Loading them lazily keeps that out of the
+// initial Home bundle for the Check tab, which is where most visits stop.
+const TrendsView = lazy(() => import('@/components/trends/TrendsView'));
+const FlowMetrics = lazy(() => import('@/components/sprint/FlowMetrics'));
+
+function LazyFallback() {
+  return (
+    <div className="flex items-center justify-center py-16">
+      <Spinner size="md" />
+    </div>
+  );
+}
 
 function HomeInner() {
   const router = useRouter();
@@ -96,16 +108,31 @@ function HomeInner() {
   };
 
   // ── Context restore: URL params win, then last-used squad from localStorage ──
+  // This page is statically prerendered, so useSearchParams() is empty on the
+  // server and on the first client render — a one-shot effect here read nothing
+  // and silently fell through to localStorage, which is why ?view= deep links
+  // landed on Check about half the time. Re-run as the params arrive; only the
+  // localStorage fallback is one-shot.
+  const restoredRef = useRef(false);
   useEffect(() => {
     const urlBoard = parseInt(searchParams.get('board') || '');
     const urlSprint = parseInt(searchParams.get('sprint') || '');
     const urlView = searchParams.get('view');
-    if (urlView === 'report' || urlView === 'plan' || urlView === 'trends') setView(urlView);
+
     if (!isNaN(urlBoard)) {
-      pendingSprintRef.current = !isNaN(urlSprint) ? urlSprint : 'auto';
-      setSelectedBoardId(urlBoard);
+      restoredRef.current = true;
+      if (urlView === 'report' || urlView === 'plan' || urlView === 'trends') setView(urlView);
+      // Guarded: the URL-sync effect below rewrites these params on every
+      // selection change, and re-applying the board would reset the sprint.
+      if (urlBoard !== selectedBoardId) {
+        pendingSprintRef.current = !isNaN(urlSprint) ? urlSprint : 'auto';
+        setSelectedBoardId(urlBoard);
+      }
       return;
     }
+
+    if (restoredRef.current) return;
+    restoredRef.current = true;
     try {
       const saved = JSON.parse(localStorage.getItem('lastContext') || 'null');
       if (saved?.boardId) {
@@ -114,7 +141,7 @@ function HomeInner() {
       }
     } catch { /* corrupted localStorage — start blank */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [searchParams]);
 
   // ── Keep URL + localStorage in sync with the selection ──
   useEffect(() => {
@@ -343,6 +370,7 @@ function HomeInner() {
         )}
 
         {view === 'trends' && selectedBoardId && (
+          <Suspense fallback={<LazyFallback />}>
           <TrendsView
             boardId={selectedBoardId}
             onOpenSprint={(sprintId) => {
@@ -353,6 +381,7 @@ function HomeInner() {
               setView('check');
             }}
           />
+          </Suspense>
         )}
 
         {view === 'check' && sprintData && !loading && (
@@ -370,7 +399,9 @@ function HomeInner() {
 
             {selectedBoardId && selectedSprintId && (
               <CollapsibleSection title="Flow Metrics" defaultOpen={false}>
-                <FlowMetrics boardId={selectedBoardId} sprintId={selectedSprintId} />
+                <Suspense fallback={<LazyFallback />}>
+                  <FlowMetrics boardId={selectedBoardId} sprintId={selectedSprintId} />
+                </Suspense>
               </CollapsibleSection>
             )}
 

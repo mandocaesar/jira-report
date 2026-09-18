@@ -37,6 +37,20 @@ describe('computeVelocity — changelog rollback tripwires', () => {
     expect(v.totalPoints).toBe(8);     // current value
   });
 
+  it('per-category committed excludes work added mid-sprint', () => {
+    // The breakdown chart drives the same "committed" story as the headline
+    // number, and relies on analyzeIssueChangelog zeroing pointsAtStart for added
+    // work. If that ever stops holding, scope creep would inflate the commitment
+    // baseline in the chart while the headline still excluded it.
+    const v = computeVelocity(sprint, [
+      makeIssue({ sp: 5 }),
+      makeIssue({ sp: 3, created: '2026-06-18T04:00:00.000Z' }),
+    ]);
+    expect(v.breakdown.subTasks.committed).toBe(5);
+    expect(v.breakdown.subTasks.addedMidSprint).toBe(3);
+    expect(v.breakdown.subTasks.committed).toBe(v.committedPoints);
+  });
+
   it('done issues added mid-sprint count toward actual but not committed', () => {
     const v = computeVelocity(sprint, [makeIssue({ sp: 2, done: true, created: '2026-06-20T04:00:00.000Z' })]);
     expect(v.actualPoints).toBe(2);
