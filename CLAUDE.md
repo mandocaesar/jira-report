@@ -29,32 +29,52 @@ Internal dashboard for tracking Jira sprint utilization, team mandays, and capac
 ```
 jira-report/
 ├── app/
-│   ├── page.tsx                    # Home — Sprint Overview (board → sprint → utilization cards)
+│   ├── page.tsx                    # Home — context bar (squad + sprint) + Check / Report / Plan tabs
 │   ├── layout.tsx                  # Root layout with Sidebar wrapper
 │   ├── globals.css                 # Global styles
-│   ├── login/page.tsx              # Password login page
+│   ├── login/page.tsx              # Email + password login (legacy shared password still accepted)
 │   ├── planning/
-│   │   └── capacity/page.tsx       # Capacity planning — forecast sprint capacity
+│   │   └── capacity/page.tsx       # Multi-sprint capacity forecast (folds into the Plan tab — see audit)
+│   ├── organisation/
+│   │   ├── structure/page.tsx      # Group → Division → Department → Squad tree
+│   │   ├── squads/page.tsx         # Squad list, member config, Jira sync
+│   │   ├── squads/[id]/page.tsx    # Squad detail — roster, allocations, data sources, performance
+│   │   └── engineers/[id?]/page.tsx# Engineer list + detail
+│   ├── analytics/
+│   │   ├── page.tsx                # Board velocity + squad scorecards + sprint history
+│   │   └── sprint/[id]/page.tsx    # Sprint detail — performance, flow metrics
+│   ├── admin/
+│   │   ├── users/page.tsx          # Accounts, global roles, squad memberships
+│   │   └── audit/page.tsx          # Audit trail with before/after diffs
 │   ├── settings/
-│   │   ├── leave/page.tsx          # Manage sprint leave per engineer
-│   │   └── team/page.tsx           # View team members (read-only from roster)
+│   │   ├── jira/page.tsx           # Jira connection + data sources
+│   │   ├── holidays/page.tsx       # National holiday calendar
+│   │   └── work-type-labels/page.tsx # Jira label → category mapping
 │   └── api/                        # API Routes (see API section below)
 ├── components/
 │   ├── Sidebar.tsx                 # Collapsible sidebar navigation
-│   ├── BoardSelector.tsx           # Dropdown to pick a Jira board
-│   ├── SprintSelector.tsx          # Dropdown to pick a sprint (depends on board)
-│   ├── SprintSummary.tsx           # Summary cards (working days, points, QA/Eng breakdown)
-│   ├── UserUtilizationCard.tsx     # Individual engineer utilization card
-│   ├── EpicBreakdown.tsx           # Epic-level point distribution
-│   └── CapacityAdjustmentModal.tsx # Modal to add/edit capacity adjustments
+│   ├── ContextBar.tsx              # Squad + sprint picker, prev/next stepper, data-health chip
+│   ├── report/ReportView.tsx       # EM sprint report (Report tab)
+│   ├── plan/PlanView.tsx           # Member capacity table + inline leave editing (Plan tab)
+│   ├── sprint/                     # DeliveryAccuracy, EmReportTable, ScopeChangesSummary, …
+│   ├── metrics/                    # SquadGrid, TeamScorecard, VelocityOverview
+│   ├── organisation/               # MemberReport, MemberDetailView
+│   └── ui/                         # Spinner, ErrorAlert, KPICard, StatusBadge, EmptyState, ProgressBar
 ├── lib/
 │   ├── jira-client.ts              # Jira REST API client (boards, sprints, issues, epics)
-│   ├── utilization-calculator.ts   # Sprint utilization calculations
-│   ├── team-roster.ts              # Team config helpers (lookup by board/accountId)
-│   ├── holiday-service.ts          # Indonesian holiday API integration + working days
+│   ├── capacity-engine.ts          # Days-only capacity core + DB loader (canonical)
+│   ├── sprint-assignment.ts        # Assigned-at-start SP, buffer, overload verdict
+│   ├── task-accuracy.ts            # Hours-vs-expected accuracy lens (display only)
+│   ├── em-report.ts                # EM report aggregation (committed → delivered, ad-hoc, carry-over)
+│   ├── authz.ts / audit.ts         # RBAC gate + audit-log writer
+│   ├── snapshot.ts                 # Closed-sprint payload cache
+│   ├── context-health.ts           # Data-health checks behind the context-bar chip
+│   ├── holiday-service.ts          # Holidays: DB first, external fallback
+│   ├── holiday-source.ts           # Google Calendar ICS → guangrei dataset fallback
+│   ├── utilization-calculator.ts   # @deprecated legacy path — new work uses capacity-engine
 │   └── db.ts                       # Prisma client singleton
 ├── config/
-│   └── team-roster.json            # Team definitions (members, roles, board mappings)
+│   └── team-roster.json            # Fallback roster (DB `TeamMember` is the live source)
 ├── types/
 │   └── index.ts                    # TypeScript interfaces
 ├── prisma/
@@ -68,24 +88,38 @@ jira-report/
 
 ## Teams
 
-Defined in `config/team-roster.json`:
+Squads live in the database (`Team` + `TeamMember`), managed at **Organisation → Squads** and synced
+from Jira board membership. `config/team-roster.json` is only a fallback for when the database is
+unavailable.
 
-| Team                | Board ID | Engineers | QA |
-|--------------------|----------|-----------|-----|
-| Fund Transfer      | 3816     | 6         | 1   |
-| Payment Collection | 3817     | 10        | 2   |
+| Team                | Board ID |
+|--------------------|----------|
+| Fund Transfer      | 3816     |
+| Payment Collection | 3817     |
 
-Each member has: `accountId` (Jira), `name`, `email`, `role` (engineer/qa), `title`.
+Each member has: `accountId` (Jira), `name`, `email`, `role` (engineer/qa), `title`,
+`excludeFromUtilization` (set for EMs).
 
 ---
 
 ## Database (Prisma Models)
 
-| Model              | Purpose                                           |
-|--------------------|--------------------------------------------------|
-| `SprintLeave`      | Leave days per engineer per sprint                |
-| `EngineerCapacity` | Capacity adjustments (training, leave, part-time) |
-| `SprintMetrics`    | Historical sprint metrics snapshots               |
+| Model                | Purpose                                                   |
+|----------------------|-----------------------------------------------------------|
+| `Team` / `TeamMember`| Squads and their roster (live source, synced from Jira)    |
+| `OrgGroup` / `Division` / `Department` | Organisation hierarchy above squads      |
+| `SprintLeave`        | Leave **day counts** per engineer per sprint               |
+| `CapacityAllocation` | % of a sprint a member is allocated to a squad             |
+| `NonDevDay`          | Team-specific non-working dates (offsites, demo days)      |
+| `Holiday`            | National holidays — primary source for working-day math    |
+| `SprintEmNote`       | Manual EM report overrides (PIC, highlights, carry-over)   |
+| `SprintSnapshot`     | Cached API payloads for closed sprints                     |
+| `SprintMetrics`      | Historical sprint metrics snapshots                        |
+| `User` / `SquadMembership` | Accounts, global roles, per-squad roles              |
+| `AuditLog`           | Who changed what, with before/after JSON                   |
+| `DataSource` / `JiraConnection` / `WorkTypeLabel` | Jira sync + label config      |
+| `EngineerCapacity`   | @deprecated — superseded by `CapacityAllocation`           |
+| `Leave`              | Date-range leave (not yet used by the capacity engine)     |
 
 **Connection**: Set `POSTGRES_PRISMA_URL` in `.env.local`. Local dev uses Docker Compose PostgreSQL.
 
@@ -95,28 +129,50 @@ Each member has: `accountId` (Jira), `name`, `email`, `role` (engineer/qa), `tit
 
 | Method  | Endpoint                          | Purpose                                    |
 |---------|-----------------------------------|--------------------------------------------|
-| POST    | `/api/auth/login`                 | Password login → JWT cookie                |
+| POST    | `/api/auth/login`                 | Email + password (or legacy shared password) → JWT cookie |
 | POST    | `/api/auth/logout`                | Clear auth cookie                          |
 | GET     | `/api/boards`                     | List Jira boards                           |
 | GET     | `/api/sprints?boardId=X`          | List sprints for a board                   |
 | GET     | `/api/sprint/[id]?boardId=X`      | Sprint detail with utilization data        |
-| GET     | `/api/epics?boardId=X`            | List epics for a board                     |
+| GET     | `/api/sprint-performance`         | Capacity, buffer, accuracy, engineer metrics |
+| GET     | `/api/sprint-performance/em-report` | EM sprint report payload                 |
+| GET     | `/api/sprint-performance/history` | Sprint-over-sprint history rows            |
+| GET     | `/api/plan`                       | Plan tab — per-member capacity + leave     |
 | GET     | `/api/epic-breakdown?boardId&sprintId` | Epic-level point breakdown            |
-| GET     | `/api/holidays?year=X`            | Indonesian public holidays                 |
-| GET     | `/api/team-members`               | All team members from roster               |
+| GET     | `/api/context/health`             | Data-health checks for the context bar     |
+| GET     | `/api/holidays?year=X`            | Indonesian public holidays (DB-backed)     |
 | GET/POST| `/api/leave`                      | Manage sprint leave days                   |
-| CRUD    | `/api/capacity`                   | Manage engineer capacity adjustments       |
 | GET     | `/api/planning/forecast?boardId&months` | Sprint capacity forecast              |
+| GET     | `/api/planning/sprint-velocity`   | Committed vs actual velocity series        |
+| CRUD    | `/api/organisation/squads`        | Squads, sync, discover, allocations, performance |
+| CRUD    | `/api/organisation/engineers`     | Engineer list + detail                     |
+| CRUD    | `/api/admin/users`                | Accounts, roles, squad memberships (admin) |
+| GET     | `/api/admin/audit`                | Audit log (admin)                          |
+| POST    | `/api/report/pdf`                 | Render the sprint report as PDF            |
+
+Add `?refresh=true` to the snapshot-backed routes (`/api/sprint/[id]`, `/api/sprint-performance`,
+`/api/sprint-performance/em-report`) to bypass the closed-sprint cache.
 
 ---
 
-## Authentication
+## Authentication & Authorization
 
-- **Method**: Simple password auth (no user accounts)
-- **Password**: Set via `AUTH_PASSWORD` env var
+- **Method**: Email + password against the `User` table (bcrypt hashes)
+- **Legacy path**: the shared `AUTH_PASSWORD` still logs in and bootstraps an admin account —
+  retire it by rotating/removing the env var once every user has their own account
 - **Token**: JWT stored in `auth-token` cookie, verified by `middleware.ts`
 - **Secret**: `AUTH_SECRET` env var (for JWT signing)
 - **Public routes**: `/login`, `/api/auth/login`
+
+### Roles
+
+- **Global role** (`User.role`): `admin` | `em` | `lead` | `viewer` — `admin` can do everything
+- **Per-squad role** (`SquadMembership.role`): `em` | `lead` | `viewer`
+- `lib/authz.ts` exposes a pure `can(user, action, teamId)` gate. Every mutating route calls it and
+  writes an `AuditLog` row via `lib/audit.ts`:
+  - `edit_report`, `edit_leave` → squad `em` or `lead`
+  - `manage_roster` → squad `em`
+  - `admin_settings`, `view_audit` → global `admin` only
 
 ---
 
@@ -224,8 +280,10 @@ npx prisma studio
 - **Cards**: `rounded-2xl`, `backdrop-blur-sm`, gradient borders
 - **Animations**: Fade-in, pulse, spin loaders
 - **Font**: Inter
-- **UI Pattern**: Board selector → Sprint selector → Data display
-- **Sidebar**: Collapsible, dark themed, sections: Dashboard, Planning, Settings, Analytics
+- **UI Pattern**: `ContextBar` (squad + sprint, chosen once) → tab → data display. New pages read
+  `?board=` / `?sprint=` from the URL rather than adding their own pickers.
+- **Sidebar**: Collapsible, dark themed, three groups — **Work** (Sprint, Analytics), **Team**
+  (Squads, People), **Setup** (Org Structure, Jira, Holidays, Work Types, Users, Audit Trail)
 
 ---
 
@@ -235,5 +293,11 @@ npx prisma studio
 2. **Jira custom fields**: Story points use `customfield_10036` and `customfield_10052` (QA)
 3. **Holidays**: DB `Holiday` table is the primary source (Settings → Holidays); external fallback/import uses Google Calendar ICS with guangrei dataset backup (`lib/holiday-source.ts`, cached 24h). `libur.deno.dev` is dead.
 4. **Database is optional**: The app works without a database (gracefully degrades)
-5. **Team roster is static**: Defined in JSON, not in the database
+5. **Team roster lives in the database**: `Team` / `TeamMember`, synced from Jira board membership.
+   `config/team-roster.json` is a fallback only.
 6. **Deployed on Vercel**: Uses Vercel Postgres in production
+7. **Closed sprints are snapshotted**: their payloads are cached in `SprintSnapshot` and served
+   instantly. Active and future sprints are always recomputed.
+8. **UI consolidation in progress**: see `docs/superpowers/specs/2026-09-18-ui-consolidation-audit.md`
+   — `/analytics` folds into a Trends tab and `/planning/capacity` into the Plan tab. Do not add new
+   pages that duplicate those surfaces.
