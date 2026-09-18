@@ -183,19 +183,20 @@ Cheapest and safest first. Each step is independently shippable.
 | 2 | Fix stale docs (`CLAUDE.md`, `app/api/.instructions.md`, Home footer) | — | none | ✅ done |
 | 3 | Regroup the sidebar into WORK / TEAM / SETUP, drop description lines, remove duplicate Logout | — | cosmetic | ✅ done |
 | 4 | Move `/analytics`'s three velocity charts into the **Trends** tab (Phase 3 §3); `/analytics` becomes cross-squad only | 484 | low — Trends is already specced | ✅ done |
-| 5 | Move `/analytics/sprint/[id]`'s flow metrics into Check as a collapsible section; delete the page | 954 | medium — biggest single page | **next** |
-| 6 | Fold `/planning/capacity` into the Plan tab; delete `BoardSelector`/`SprintSelector` | ~805 | medium — second leave write path must go with it |
+| 5 | Move `/analytics/sprint/[id]`'s flow metrics into Check as a collapsible section; delete the page | 954 | medium — biggest single page | ✅ done |
+| 6 | Fold `/planning/capacity` into the Plan tab; delete `BoardSelector` | ~805 | medium — second leave write path must go with it | **next** |
 | 7 | Collapse `/api/squads` + `/api/settings/teams` into `/api/organisation/squads` | ~220 | medium — 4 call sites |
 | 8 | Add the cross-links + context propagation | — | low |
 
 Steps 1–3 alone remove **~2,700 lines with zero behavioural risk** and make the nav legible.
 Steps 4–6 collapse 19 pages to 12 and remove the last duplicate leave write path.
 
-> **After step 4:** `/analytics/sprint/[id]` (954 lines) is now unreachable — the sprint-history
-> table that linked to it moved to the Trends tab, whose rows open the **Check** tab instead. Step 5
-> folds its flow-metrics sections into Check and deletes it; until then it is orphaned but still
-> routable by URL. `VelocityOverview` and `SprintSelector` were deleted in step 4 as collateral —
-> both lost their last caller.
+> **After step 5:** 19 pages → 14, and the orphan scan comes back empty — no component and no API
+> route is left without a caller. `/analytics/sprint/[id]` redirects to `/?board=&sprint=`, mapping
+> its old `?boardId=` spelling onto the context bar's `?board=` so shared links still land on the
+> right squad. `VelocityOverview` and `SprintSelector` went in step 4, having lost their last caller.
+> The only thing genuinely dropped is that page's engineer-metrics CSV button; Check's Sprint Summary
+> already exports a per-sprint CSV via `downloadSprintCSV`.
 
 ### Consistency wins worth taking along the way
 - Adopt `components/ui/EmptyState` everywhere (5 hand-rolled empty states today)

@@ -29,7 +29,7 @@ Internal dashboard for tracking Jira sprint utilization, team mandays, and capac
 ```
 jira-report/
 ├── app/
-│   ├── page.tsx                    # Home — context bar (squad + sprint) + Check / Report / Plan tabs
+│   ├── page.tsx                    # Home — context bar (squad + sprint) + Check / Report / Plan / Trends tabs
 │   ├── layout.tsx                  # Root layout with Sidebar wrapper
 │   ├── globals.css                 # Global styles
 │   ├── login/page.tsx              # Email + password login (legacy shared password still accepted)
@@ -40,9 +40,7 @@ jira-report/
 │   │   ├── squads/page.tsx         # Squad list, member config, Jira sync
 │   │   ├── squads/[id]/page.tsx    # Squad detail — roster, allocations, data sources, performance
 │   │   └── engineers/[id?]/page.tsx# Engineer list + detail
-│   ├── analytics/
-│   │   ├── page.tsx                # Board velocity + squad scorecards + sprint history
-│   │   └── sprint/[id]/page.tsx    # Sprint detail — performance, flow metrics
+│   ├── analytics/page.tsx          # Cross-squad only — scorecard + squad grid
 │   ├── admin/
 │   │   ├── users/page.tsx          # Accounts, global roles, squad memberships
 │   │   └── audit/page.tsx          # Audit trail with before/after diffs
@@ -56,8 +54,9 @@ jira-report/
 │   ├── ContextBar.tsx              # Squad + sprint picker, prev/next stepper, data-health chip
 │   ├── report/ReportView.tsx       # EM sprint report (Report tab)
 │   ├── plan/PlanView.tsx           # Member capacity table + inline leave editing (Plan tab)
-│   ├── sprint/                     # DeliveryAccuracy, EmReportTable, ScopeChangesSummary, …
-│   ├── metrics/                    # SquadGrid, TeamScorecard, VelocityOverview
+│   ├── trends/TrendsView.tsx       # KPI tiles + sprint history + velocity charts (Trends tab)
+│   ├── sprint/                     # DeliveryAccuracy, FlowMetrics, EmReportTable, …
+│   ├── metrics/                    # SquadGrid, TeamScorecard (cross-squad only)
 │   ├── organisation/               # MemberReport, MemberDetailView
 │   └── ui/                         # Spinner, ErrorAlert, KPICard, StatusBadge, EmptyState, ProgressBar
 ├── lib/
@@ -139,6 +138,7 @@ Each member has: `accountId` (Jira), `name`, `email`, `role` (engineer/qa), `tit
 | GET     | `/api/sprint-performance/history` | Sprint-over-sprint history rows            |
 | GET     | `/api/plan`                       | Plan tab — per-member capacity + leave     |
 | GET     | `/api/epic-breakdown?boardId&sprintId` | Epic-level point breakdown            |
+| GET     | `/api/metrics?boardId&sprintId`   | Flow metrics (cycle/lead time, weekly breakdown) |
 | GET     | `/api/context/health`             | Data-health checks for the context bar     |
 | GET     | `/api/holidays?year=X`            | Indonesian public holidays (DB-backed)     |
 | GET/POST| `/api/leave`                      | Manage sprint leave days                   |
@@ -299,5 +299,6 @@ npx prisma studio
 7. **Closed sprints are snapshotted**: their payloads are cached in `SprintSnapshot` and served
    instantly. Active and future sprints are always recomputed.
 8. **UI consolidation in progress**: see `docs/superpowers/specs/2026-09-18-ui-consolidation-audit.md`
-   — `/analytics` folds into a Trends tab and `/planning/capacity` into the Plan tab. Do not add new
-   pages that duplicate those surfaces.
+   — single-squad analytics now live in the Home **Trends** tab and flow metrics in **Check**;
+   `/planning/capacity` still needs folding into the Plan tab. Anything that needs a squad selected
+   belongs on Home under the context bar, not on a new page with its own picker.

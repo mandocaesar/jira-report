@@ -14,6 +14,7 @@ import SprintReport from '@/components/SprintReport';
 import WorklogReport from '@/components/WorklogReport';
 import CollapsibleSection from '@/components/CollapsibleSection';
 import DeliveryAccuracy from '@/components/sprint/DeliveryAccuracy';
+import FlowMetrics from '@/components/sprint/FlowMetrics';
 import ReportView from '@/components/report/ReportView';
 import PlanView from '@/components/plan/PlanView';
 import TrendsView from '@/components/trends/TrendsView';
@@ -364,6 +365,12 @@ function HomeInner() {
             {selectedBoardId && selectedSprintId && (
               <CollapsibleSection title="Delivery & Accuracy" defaultOpen={false}>
                 <DeliveryAccuracy boardId={selectedBoardId} sprintId={selectedSprintId} />
+              </CollapsibleSection>
+            )}
+
+            {selectedBoardId && selectedSprintId && (
+              <CollapsibleSection title="Flow Metrics" defaultOpen={false}>
+                <FlowMetrics boardId={selectedBoardId} sprintId={selectedSprintId} />
               </CollapsibleSection>
             )}
 
