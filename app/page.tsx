@@ -16,6 +16,7 @@ import CollapsibleSection from '@/components/CollapsibleSection';
 import DeliveryAccuracy from '@/components/sprint/DeliveryAccuracy';
 import ReportView from '@/components/report/ReportView';
 import PlanView from '@/components/plan/PlanView';
+import TrendsView from '@/components/trends/TrendsView';
 import { SprintReportData } from '@/types';
 
 function HomeInner() {
@@ -26,7 +27,7 @@ function HomeInner() {
   // Sprint to apply once the board's sprint list arrives: an explicit id (from
   // the URL) or 'auto' (pick the active sprint, else the latest closed one).
   const pendingSprintRef = useRef<number | 'auto'>('auto');
-  const [view, setView] = useState<'check' | 'report' | 'plan'>('check');
+  const [view, setView] = useState<'check' | 'report' | 'plan' | 'trends'>('check');
   const [sprintData, setSprintData] = useState<SprintSummary | null>(null);
   const [reportData, setReportData] = useState<SprintReportData | null>(null);
   const [jiraDomain, setJiraDomain] = useState<string>('');
@@ -98,7 +99,7 @@ function HomeInner() {
     const urlBoard = parseInt(searchParams.get('board') || '');
     const urlSprint = parseInt(searchParams.get('sprint') || '');
     const urlView = searchParams.get('view');
-    if (urlView === 'report' || urlView === 'plan') setView(urlView);
+    if (urlView === 'report' || urlView === 'plan' || urlView === 'trends') setView(urlView);
     if (!isNaN(urlBoard)) {
       pendingSprintRef.current = !isNaN(urlSprint) ? urlSprint : 'auto';
       setSelectedBoardId(urlBoard);
@@ -285,7 +286,7 @@ function HomeInner() {
           />
           {selectedBoardId && selectedSprintId && (
             <div role="tablist" aria-label="Sprint views" className="flex gap-1 mt-3 border-b border-border">
-              {(['check', 'report', 'plan'] as const).map(v => (
+              {(['check', 'report', 'plan', 'trends'] as const).map(v => (
                 <button
                   key={v}
                   role="tab"
@@ -295,7 +296,7 @@ function HomeInner() {
                     ? 'border-purple-500 text-purple-400'
                     : 'border-transparent text-muted-foreground hover:text-foreground'}`}
                 >
-                  {v === 'check' ? 'Check' : v === 'report' ? 'Report' : 'Plan'}
+                  {v === 'check' ? 'Check' : v === 'report' ? 'Report' : v === 'plan' ? 'Plan' : 'Trends'}
                 </button>
               ))}
             </div>
@@ -338,6 +339,19 @@ function HomeInner() {
 
         {view === 'plan' && selectedBoardId && selectedSprintId && (
           <PlanView boardId={selectedBoardId} sprintId={selectedSprintId} />
+        )}
+
+        {view === 'trends' && selectedBoardId && (
+          <TrendsView
+            boardId={selectedBoardId}
+            onOpenSprint={(sprintId) => {
+              // Trends is squad-wide; opening a sprint hands it to the context bar
+              // so Check, Report and Plan all follow along. handleSprintChange (not
+              // setSelectedSprintId) because Check needs the sprint payload loaded.
+              handleSprintChange(sprintId);
+              setView('check');
+            }}
+          />
         )}
 
         {view === 'check' && sprintData && !loading && (

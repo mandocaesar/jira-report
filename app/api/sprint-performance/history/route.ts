@@ -79,6 +79,12 @@ export async function GET(request: NextRequest) {
             commitmentAccuracy: velocity.commitmentAccuracy,
             theoreticalMandays: Math.round(theoreticalMandays * 10) / 10,
             assignedAtStart: Math.round(assignedAtStart * 10) / 10,
+            // Roster-only trio, on the same basis as theoreticalMandays/assignedAtStart.
+            // The Trends tab divides these by each other, so they must not mix a
+            // roster-only denominator with a board-wide numerator.
+            deliveredMandays: Math.round((buffer?.delivered ?? 0) * 10) / 10,
+            deliveredFromCommitted: Math.round((buffer?.deliveredFromCommitted ?? 0) * 10) / 10,
+            addedDuringSprint: Math.round((buffer?.addedDuringSprint ?? 0) * 10) / 10,
             utilization,
             completionRate: kpis.completionRate,
             avgCycleTime: kpis.avgCycleTime,
