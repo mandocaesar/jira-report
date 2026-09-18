@@ -509,14 +509,24 @@ function HistoryTable({ data, loading, boardId }: { data: HistoryRow[]; loading:
                     </thead>
                     <tbody>
                         {sorted.map(row => (
-                            <Link
+                            <tr
                                 key={row.sprintId}
-                                href={`/analytics/sprint/${row.sprintId}?boardId=${boardId}`}
-                                className="contents"
+                                // The whole row is a click target, but the link itself lives in the
+                                // first cell: an <a> wrapping <tr> is invalid HTML and breaks
+                                // hydration. Clicking anywhere else forwards to that same link.
+                                onClick={(e) => {
+                                    if ((e.target as HTMLElement).closest('a')) return;
+                                    e.currentTarget.querySelector('a')?.click();
+                                }}
+                                className="border-b border-border/50 hover:bg-muted/30 transition-colors cursor-pointer group"
                             >
-                                <tr className="border-b border-border/50 hover:bg-muted/30 transition-colors cursor-pointer group">
                                     <td className="py-2.5 pr-3 pl-4 font-medium text-foreground max-w-[200px] truncate group-hover:text-purple-400 transition-colors">
-                                        {row.name}
+                                        <Link
+                                            href={`/analytics/sprint/${row.sprintId}?boardId=${boardId}`}
+                                            className="hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-purple-400 rounded"
+                                        >
+                                            {row.name}
+                                        </Link>
                                         <svg className="w-3 h-3 inline-block ml-1.5 opacity-0 group-hover:opacity-100 transition-opacity text-purple-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
                                         </svg>
@@ -534,8 +544,7 @@ function HistoryTable({ data, loading, boardId }: { data: HistoryRow[]; loading:
                                     <td className="py-2.5 pr-3 text-right"><KPIStatusBadge value={row.completionRate} /></td>
                                     <td className="py-2.5 pr-3 text-right text-muted-foreground">{row.avgCycleTime?.toFixed(1) ?? '—'}</td>
                                     <td className="py-2.5 text-right">{row.memberCount}</td>
-                                </tr>
-                            </Link>
+                            </tr>
                         ))}
                     </tbody>
                 </table>
