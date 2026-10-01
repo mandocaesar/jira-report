@@ -314,19 +314,29 @@ function endOfFirstDay(sprint) {
     return d.getTime();
 }
 
-/** Mirrors analyzeIssueChangelog: created after day one, or moved into the sprint later. */
+/**
+ * Unplanned = arrived while the sprint was running: created after its first day,
+ * or moved into it after that, AND before its planned end. A ticket added after the
+ * planned end — usually work logged at close — is not scope that landed mid-sprint.
+ * (The dashboard's analyzeIssueChangelog counts those too; this report does not.)
+ */
 function isAddedMidSprint(issue, sprint) {
     const cutoff = endOfFirstDay(sprint);
-    if (issue.fields.created && Date.parse(issue.fields.created) > cutoff) return true;
+    const plannedEnd = Date.parse(sprint.endDate);
+    let arrived = null;
+    const created = Date.parse(issue.fields.created);
+    if (created > cutoff) arrived = created;
     for (const h of issue.changelog?.histories ?? []) {
-        if (Date.parse(h.created) <= cutoff) continue;
+        const t = Date.parse(h.created);
+        if (t <= cutoff) continue;
         for (const item of h.items ?? []) {
             if (item.field !== 'Sprint' && item.fieldId !== 'customfield_10020') continue;
-            if ((item.to ?? '').split(',').map(s => s.trim()).includes(String(sprint.id))) return true;
-            if (item.toString?.includes(sprint.name)) return true;
+            const into = (item.to ?? '').split(',').map(x => x.trim()).includes(String(sprint.id))
+                || item.toString?.includes(sprint.name);
+            if (into && (arrived === null || t < arrived)) arrived = t;
         }
     }
-    return false;
+    return arrived !== null && arrived <= plannedEnd;
 }
 
 function teamFilter(issues, teamId) {
@@ -480,7 +490,7 @@ function renderMarkdown(boards, combined, window, excluded) {
     out.push('## Method', '');
     out.push('- Unit of work: a finished leaf ticket (sub-task, or a ticket with no sub-tasks in the window). Parents with sub-tasks and epics are skipped so effort is never double-counted. A ticket carried over is counted once, in its last sprint.');
     out.push('- Classification reads the team\'s own summary tags first ("[SIT]", "[Support]", "Emergency -"), then unambiguous keywords, issue type, labels, and finally the parent ticket. Anything ambiguous is counted as feature development.');
-    out.push('- "Estimated" = share of tickets carrying story points. "Unplanned" = added after the sprint\'s first day.');
+    out.push('- "Estimated" = share of tickets carrying story points. "Unplanned" = arrived after the sprint\'s first day and before its planned end; tickets added after the planned end (logged at close) are not counted.');
     for (const x of excluded) out.push(`- Not measurable, left out of every number: ${x.name} ${x.sprints.map(sp => `${sp.label} (${f0(sp.pointed)}% of tickets estimated)`).join(', ')}. A sprint counts only when at least ${MIN_POINTED_SHARE}% of its finished tickets carry story points.`);
     out.push(`- Hours were logged on ${f0(combined.hoursCoverage)}% of tickets, so hours are a cross-check only; mandays are the measure.`);
     out.push('- Every ticket and the rule that placed it is in work-mix-issues.csv.');
@@ -783,11 +793,11 @@ function renderHtml(boards, combined, window, examples, excluded) {
   <div class="callouts">
     <div class="callout"><strong>The dashboard classifies by issue type only.</strong> A Sub-Chore titled "[Support] SIT POJK" counts as Product, so it reports:<br>${appViewLine}</div>
     <div class="callout"><strong>Defect work mostly goes unestimated.</strong> ${defects.tickets} incident, defect and rework tickets were closed; ${f0(defects.pointedShare)}% carried story points, against ${f0(otherPointed)}% of all other work. The rest is invisible to velocity and capacity charts — so this page undercounts it too.</div>
-    <div class="callout"><strong>Non-feature work is where the surprises come from.</strong> ${f0(nonDevUnplanned)}% of non-feature tickets arrived after the sprint had started, against ${f0(devUnplanned)}% of feature tickets${devUnplanned > 0 ? ` — ${f0(nonDevUnplanned / devUnplanned)}× the rate` : ''}.</div>
+    <div class="callout"><strong>Non-feature work is where the surprises come from.</strong> ${f0(nonDevUnplanned)}% of non-feature tickets arrived while the sprint was already running, against ${f0(devUnplanned)}% of feature tickets${devUnplanned > 0 ? ` — ${f0(nonDevUnplanned / devUnplanned)}× the rate` : ''}.</div>
   </div>
 
   <h2>The numbers</h2>
-  <p class="sub">Estimated = tickets carrying story points. Unplanned = added after the sprint's first day.</p>
+  <p class="sub">Estimated = tickets carrying story points. Unplanned = arrived after the sprint's first day and before its planned end (tickets logged after the planned end are not counted).</p>
   ${tables}
 
   <h2>Examples</h2>
