@@ -315,12 +315,13 @@ function endOfFirstDay(sprint) {
 }
 
 /**
- * Unplanned = arrived while the sprint was running: created after its first day,
- * or moved into it after that, AND before its planned end. A ticket added after the
- * planned end — usually work logged at close — is not scope that landed mid-sprint.
- * (The dashboard's analyzeIssueChangelog counts those too; this report does not.)
+ * When a ticket entered a sprint, relative to that sprint:
+ *   planned  — in the sprint by the end of its first day
+ *   during   — arrived while the sprint was running (created after day one, or moved in)
+ *   afterEnd — arrived after the planned end; usually work logged at close, not scope
+ * (The dashboard's analyzeIssueChangelog has no upper bound and counts afterEnd as added.)
  */
-function isAddedMidSprint(issue, sprint) {
+function arrivalState(issue, sprint) {
     const cutoff = endOfFirstDay(sprint);
     const plannedEnd = Date.parse(sprint.endDate);
     let arrived = null;
@@ -336,8 +337,22 @@ function isAddedMidSprint(issue, sprint) {
             if (into && (arrived === null || t < arrived)) arrived = t;
         }
     }
-    return arrived !== null && arrived <= plannedEnd;
+    if (arrived === null) return { state: 'planned', at: null };
+    return { state: arrived <= plannedEnd ? 'during' : 'afterEnd', at: arrived };
 }
+
+// A parent that is a capacity reservation rather than a commitment — "[Adhoc] Payment
+// Collection Sprint 5", "[Placeholder - SIT Support] FICT". Work filed under it arrived
+// when it was filed, so its children keep their own timing.
+const BUCKET_PARENT = /\b(ad[- ]?hoc|placeholder)\b/i;
+
+const DAY_MS = 86_400_000;
+
+// SIT is matched as a whole word ("visit", "sitemap" don't count). "SIT support"
+// in either order, a few words apart: "Support SIT", "[SIT Support cont.]",
+// "[Support] SIT Core", "support execution and troubleshooting during SIT".
+const SIT_RE = /\bsit\b/i;
+const SIT_SUPPORT_RE = /\bsupport\w*\b(?:\W+\w+){0,5}?\W+sit\b|\bsit\b(?:\W+\w+){0,3}?\W+support\w*\b/i;
 
 function teamFilter(issues, teamId) {
     if (!teamId) return issues;
@@ -392,7 +407,40 @@ function analyseBoard(boardId, boardRaw, lookup, roster, teamName) {
             source: c.source,
             sp: storyPoints(issue),
             hours: (issue.fields.timespent ?? 0) / 3600,
-            unplanned: isAddedMidSprint(issue, first),
+            ...(() => {
+                // A sub-task created on day 3 under a story that was committed on day 1 is
+                // the team breaking planned work down, not new scope — over half of all
+                // leaf-level "arrivals" are exactly that. So a sub-task takes its parent's
+                // arrival when the parent was in the same sprint, unless the parent is a
+                // bucket (ad hoc / placeholder), where each child is its own arrival.
+                let arrival = arrivalState(issue, first);
+                const parentEntry = issue.fields.parent?.key ? seen.get(issue.fields.parent.key) : null;
+                if (issue.fields.issuetype.subtask && parentEntry && parentEntry.first.id === first.id
+                    && !BUCKET_PARENT.test(parentEntry.issue.fields.summary ?? '')) {
+                    arrival = arrivalState(parentEntry.issue, first);
+                }
+                return {
+                    unplanned: arrival.state === 'during',
+                    arrivedDay: arrival.state === 'during' ? Math.floor((arrival.at - Date.parse(first.startDate)) / DAY_MS) + 1 : null,
+                    arrivalSprint: sprintLabel(first.name),
+                };
+            })(),
+            ...(() => {
+                // A sub-task titled "Support SIT" or just "Menu Blokir Deposito" under
+                // "[SIT Support] Menu Blokir Deposito" is SIT support work; the parent's
+                // title carries what the child's leaves out (same idea as classify()).
+                const own = issue.fields.summary ?? '';
+                const parentKey = issue.fields.parent?.key;
+                const parentSummary = parentKey
+                    ? (lookup.get(parentKey)?.fields.summary ?? issue.fields.parent?.fields?.summary ?? '')
+                    : '';
+                const ownSit = SIT_RE.test(own);
+                return {
+                    parentSummary,
+                    sit: ownSit || SIT_RE.test(parentSummary),
+                    sitSupport: SIT_SUPPORT_RE.test(own) || (!ownSit && SIT_SUPPORT_RE.test(parentSummary)),
+                };
+            })(),
             role: member?.excluded ? 'excluded' : (member?.role ?? 'other'),
             appCategory: appCategory(issue.fields.issuetype.name),
         };
@@ -449,6 +497,81 @@ function summarise(rows) {
     };
 }
 
+// ─── SIT ───────────────────────────────────────────────────────────────────────
+//
+// SIT is the largest single kind of non-feature work, so it gets its own lens:
+// how much there is, whether the same SIT support drags across sprints, and
+// whether it lands mid-sprint more often than other work. Measured rows only.
+
+/** Strip tags and filler so "[SIT Support cont.] IBB UMG to API" and "Support SIT IBB UMG to API" share a topic. */
+function sitTopic(summary) {
+    return summary.toLowerCase()
+        .replace(/\[[^\]]*\]/g, ' ')
+        .replace(/\b(support\w*|sit|uat|cont|continued|placeholder|re-?test|load test|and|for|the|dan|terkait|related|project|sprint \d+)\b/g, ' ')
+        .replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function analyseSit(boards, combined) {
+    const rows = combined.rows;
+    const sit = rows.filter(r => r.sit);
+    const support = rows.filter(r => r.sitSupport);
+    const rest = rows.filter(r => !r.sit);
+    const sitMd = sum(sit, r => r.sp);
+
+    const perBoard = boards.map(b => {
+        const measuredSprints = b.sprints.filter(x => x.measured).map(x => x.label);
+        const hit = new Set(b.measuredRows.filter(r => r.sit && r.unplanned).map(r => r.arrivalSprint));
+        return { name: b.name, sprintsWithMidSprintSit: measuredSprints.filter(l => hit.has(l)).length, sprints: measuredSprints.length };
+    });
+
+    const chains = new Map();
+    for (const r of support) {
+        const own = sitTopic(r.summary);
+        const topic = own.length >= 4 ? own : sitTopic(r.parentSummary ?? '');
+        if (topic.length < 4) continue;
+        const k = `${r.board}|${topic}`;
+        if (!chains.has(k)) chains.set(k, { board: r.board, topic, sprints: new Set(), tickets: [], md: 0 });
+        const c = chains.get(k);
+        c.sprints.add(r.sprintLabel);
+        c.tickets.push(r);
+        c.md += r.sp;
+    }
+    const longChains = [...chains.values()]
+        .filter(c => c.sprints.size >= 3)
+        .map(c => ({
+            ...c,
+            sprintList: [...c.sprints].sort((a, x) => Number(a.slice(1)) - Number(x.slice(1))),
+            example: c.tickets.reduce((a, x) => (x.sp > a.sp ? x : a)),
+        }))
+        .sort((a, x) => x.sprints.size - a.sprints.size || x.md - a.md);
+
+    const midSprintExamples = sit.filter(r => r.unplanned)
+        .sort((a, x) => x.sp - a.sp || x.arrivedDay - a.arrivedDay)
+        .slice(0, 6);
+    const days = sit.filter(r => r.unplanned).map(r => r.arrivedDay).sort((a, x) => a - x);
+
+    return {
+        tickets: sit.length,
+        md: sitMd,
+        share: pct(sitMd, combined.sp),
+        supportTickets: support.length,
+        supportMd: sum(support, r => r.sp),
+        unplannedSit: pct(sit.filter(r => r.unplanned).length, sit.length),
+        unplannedSupport: pct(support.filter(r => r.unplanned).length, support.length),
+        unplannedRest: pct(rest.filter(r => r.unplanned).length, rest.length),
+        medianArrivalDay: days.length ? days[Math.floor(days.length / 2)] : null,
+        perBoard,
+        longChains,
+        midSprintExamples,
+    };
+}
+
+/** Plain-language comparison that never says more than the two numbers do. */
+function compareRates(a, b) {
+    if (Math.abs(a - b) <= 3) return 'about the same rate as other work';
+    return a > b ? 'more often than other work' : 'less often than other work';
+}
+
 // ─── Rendering: shared ─────────────────────────────────────────────────────────
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -462,7 +585,7 @@ function mdTable(headers, rows, align) {
 
 // ─── Rendering: markdown ───────────────────────────────────────────────────────
 
-function renderMarkdown(boards, combined, window, excluded) {
+function renderMarkdown(boards, combined, window, excluded, sitStats) {
     const out = [];
     out.push('# Work mix — what the squads actually deliver', '');
     out.push(`${window} · finished work only · effort in mandays (1 SP = 1 MD) · non-feature shares are lower bounds.`, '');
@@ -480,6 +603,16 @@ function renderMarkdown(boards, combined, window, excluded) {
         out.push(`*What the dashboard shows (issue type only):* ${b.appView.map(a => `${a.cat} ${f1(a.share)}%`).join(' · ')}`, '');
     }
 
+    out.push('## SIT', '');
+    out.push('*A ticket counts as SIT work if its title, or its parent ticket\'s title, mentions SIT as a word. Measured sprints only, finished leaf tickets, so these figures sit inside the Testing & QA totals above.*', '');
+    out.push(`SIT alone took **${f1(sitStats.share)}%** of delivered mandays: ${f0(sitStats.tickets)} tickets, ${f0(sitStats.md)} MD. ${f0(sitStats.supportTickets)} of those tickets (${f0(sitStats.supportMd)} MD) were engineers supporting SIT.`, '');
+    out.push(`SIT arrived mid-sprint in ${sitStats.perBoard.map(p => `${p.sprintsWithMidSprintSit} of ${p.sprints} ${p.name} sprints`).join(' and ')} — ${f0(sitStats.unplannedSit)}% of SIT tickets, ${compareRates(sitStats.unplannedSit, sitStats.unplannedRest)} (${f0(sitStats.unplannedRest)}%). SIT support specifically is mostly planned: ${f0(sitStats.unplannedSupport)}% arrived mid-sprint.`, '');
+    if (sitStats.longChains.length) {
+        out.push('SIT support that ran across three or more sprints:', '');
+        out.push(mdTable(['Squad', 'Topic', 'Sprints', 'MD', 'Example'],
+            sitStats.longChains.slice(0, 6).map(c => [c.board, c.topic, c.sprintList.join(', '), f1(c.md), c.example.key]),
+            ['l', 'l', 'l', 'r', 'l']), '');
+    }
     out.push('## By role — both squads', '');
     out.push(mdTable(
         ['Role', 'Mandays', ...CATEGORIES.map(c => c.replace(/ \(.*\)/, ''))],
@@ -490,7 +623,7 @@ function renderMarkdown(boards, combined, window, excluded) {
     out.push('## Method', '');
     out.push('- Unit of work: a finished leaf ticket (sub-task, or a ticket with no sub-tasks in the window). Parents with sub-tasks and epics are skipped so effort is never double-counted. A ticket carried over is counted once, in its last sprint.');
     out.push('- Classification reads the team\'s own summary tags first ("[SIT]", "[Support]", "Emergency -"), then unambiguous keywords, issue type, labels, and finally the parent ticket. Anything ambiguous is counted as feature development.');
-    out.push('- "Estimated" = share of tickets carrying story points. "Unplanned" = arrived after the sprint\'s first day and before its planned end; tickets added after the planned end (logged at close) are not counted.');
+    out.push('- "Estimated" = share of tickets carrying story points. "Unplanned" = arrived after the sprint\'s first day and before its planned end. A sub-task takes its parent\'s timing (breaking down committed work is not new scope), except under ad-hoc or placeholder buckets; tickets logged after the planned end are not counted.');
     for (const x of excluded) out.push(`- Not measurable, left out of every number: ${x.name} ${x.sprints.map(sp => `${sp.label} (${f0(sp.pointed)}% of tickets estimated)`).join(', ')}. A sprint counts only when at least ${MIN_POINTED_SHARE}% of its finished tickets carry story points.`);
     out.push(`- Hours were logged on ${f0(combined.hoursCoverage)}% of tickets, so hours are a cross-check only; mandays are the measure.`);
     out.push('- Every ticket and the rule that placed it is in work-mix-issues.csv.');
@@ -586,7 +719,7 @@ function segmentsFor(summary, context) {
     }));
 }
 
-function renderHtml(boards, combined, window, examples, excluded) {
+function renderHtml(boards, combined, window, examples, excluded, sitStats) {
     const nonDevMd = combined.sp * (1 - combined.devShare / 100);
     const personMonths = nonDevMd / 20;
 
@@ -660,6 +793,33 @@ function renderHtml(boards, combined, window, examples, excluded) {
     const devUnplanned = combined.byCatAll[0].unplannedShare;
     const nonDevRows = combined.rows.filter(r => r.category !== DEV);
     const nonDevUnplanned = pct(nonDevRows.filter(r => r.unplanned).length, nonDevRows.length);
+
+    const jiraBase = JIRA_DOMAIN ? `https://${JIRA_DOMAIN}/browse/` : null;
+    const keyLink = key => (jiraBase ? `<a href="${esc(jiraBase + key)}"><code>${esc(key)}</code></a>` : `<code>${esc(key)}</code>`);
+    const sitRate = compareRates(sitStats.unplannedSit, sitStats.unplannedRest);
+    // Only name a work type as a "bigger" source of mid-sprint arrivals when it clearly is.
+    const biggerSurprises = combined.byCatAll
+        .filter(c => c.cat !== DEV && c.cat !== 'Testing & QA (SIT/UAT)' && c.unplannedShare > sitStats.unplannedSit + 5);
+    const chainRows = sitStats.longChains.slice(0, 6).map(c => `<tr>
+        <th scope="row">${esc(c.topic)}<div class="muted">${esc(c.board)}</div></th>
+        <td>${c.sprints.size}</td><td style="text-align:left">${esc(c.sprintList.join(' · '))}</td><td>${f1(c.md)}</td>
+        <td style="text-align:left">${keyLink(c.example.key)}</td></tr>`).join('');
+    const midRows = sitStats.midSprintExamples.map(r => `<li>${keyLink(r.key)} <span class="muted">${esc(r.board)} · ${esc(r.arrivalSprint)}, day ${r.arrivedDay} · ${f1(r.sp)} SP</span> ${esc(r.summary)}</li>`).join('');
+    const sitSection = `
+  <h2>SIT alone is ${f0(sitStats.share)}% of the work</h2>
+  <p class="sub">System integration testing is the largest single kind of non-feature work, and the same SIT support carries on from sprint to sprint. A ticket counts as SIT if its title, or its parent's, mentions SIT.</p>
+  <div class="tiles">
+    <div class="tile"><div class="label">SIT-related work</div><div class="value">${f0(sitStats.md)} MD</div><div class="note">${f0(sitStats.tickets)} tickets · ${f0(sitStats.share)}% of delivered mandays</div></div>
+    <div class="tile"><div class="label">Engineers supporting SIT</div><div class="value">${f0(sitStats.supportMd)} MD</div><div class="note">${f0(sitStats.supportTickets)} tickets</div></div>
+    <div class="tile"><div class="label">Sprints where SIT landed mid-sprint</div><div class="value">${sitStats.perBoard.map(p => `${p.sprintsWithMidSprintSit}/${p.sprints}`).join(' · ')}</div><div class="note">${esc(sitStats.perBoard.map(p => p.name).join(' · '))}</div></div>
+  </div>
+  ${chainRows ? `<div class="table-wrap"><table>
+      <caption>SIT support that ran across three or more sprints</caption>
+      <thead><tr><th scope="col" style="text-align:left">Topic</th><th scope="col">Sprints</th><th scope="col" style="text-align:left">Which</th><th scope="col">MD</th><th scope="col" style="text-align:left">Example</th></tr></thead>
+      <tbody>${chainRows}</tbody></table></div>` : ''}
+  <div class="callout" style="margin-top:12px"><strong>${sitStats.unplannedSit < 20 ? 'Mostly planned.' : 'Often unplanned.'}</strong> ${f0(sitStats.unplannedSit)}% of SIT tickets arrived while a sprint was already running — ${esc(sitRate)} (${f0(sitStats.unplannedRest)}%)${sitStats.medianArrivalDay ? `, usually early (median day ${sitStats.medianArrivalDay})` : ''}. SIT support is planned up front (${f0(sitStats.unplannedSupport)}% arrived mid-sprint): a recurring, budgeted cost of delivery.${biggerSurprises.length ? ` More of the mid-sprint arrivals come from ${esc(biggerSurprises.map(c => `${c.cat.charAt(0).toLowerCase()}${c.cat.slice(1)} (${f0(c.unplannedShare)}%)`).join(' and '))}.` : ''}</div>
+  ${midRows ? `<details><summary>SIT that did arrive mid-sprint — largest first</summary><ul>${midRows}</ul></details>` : ''}
+`;
 
     const exampleBlocks = CATEGORIES.slice(1).map((cat, i) => {
         const items = examples[cat] ?? [];
@@ -750,6 +910,8 @@ function renderHtml(boards, combined, window, examples, excluded) {
   details summary { cursor: pointer; font-weight: 500; }
   details ul { margin: 8px 0 0; padding-left: 18px; }
   details li { margin: 4px 0; font-size: 13px; }
+  a code { color: inherit; text-decoration: underline; text-decoration-color: var(--axis); text-underline-offset: 2px; }
+  a { color: inherit; }
   code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); }
   ol.method { padding-left: 18px; color: var(--ink-2); }
   ol.method li { margin: 6px 0; }
@@ -789,6 +951,7 @@ function renderHtml(boards, combined, window, examples, excluded) {
   <p class="sub">Testing is QA's job, so split by role: engineers' own time also goes well beyond features.</p>
   <div class="card">${legend()}${stackedBars(roleBars, { labelWidth: 260 })}</div>
 
+${sitSection}
   <h2>What the current reporting cannot see</h2>
   <div class="callouts">
     <div class="callout"><strong>The dashboard classifies by issue type only.</strong> A Sub-Chore titled "[Support] SIT POJK" counts as Product, so it reports:<br>${appViewLine}</div>
@@ -797,7 +960,7 @@ function renderHtml(boards, combined, window, examples, excluded) {
   </div>
 
   <h2>The numbers</h2>
-  <p class="sub">Estimated = tickets carrying story points. Unplanned = arrived after the sprint's first day and before its planned end (tickets logged after the planned end are not counted).</p>
+  <p class="sub">Estimated = tickets carrying story points. Unplanned = arrived after the sprint's first day and before its planned end. Sub-tasks take their parent's timing (breaking down committed work is not new scope), except under ad-hoc or placeholder buckets.</p>
   ${tables}
 
   <h2>Examples</h2>
@@ -909,16 +1072,18 @@ async function main() {
             .slice(0, 8);
     }
 
-    mkdirSync(OUT_DIR, { recursive: true });
-    const md = renderMarkdown(boards, combined, window, excluded);
-    writeFileSync(join(OUT_DIR, 'work-mix-report.md'), md);
-    writeFileSync(join(OUT_DIR, 'work-mix-report.html'), renderHtml(boards, combined, window, examples, excluded));
+    const sitStats = analyseSit(boards, combined);
 
-    const csvCols = ['board', 'sprint', 'measured', 'key', 'type', 'summary', 'category', 'rule', 'source', 'sp', 'hours', 'unplanned', 'role', 'appCategory'];
+    mkdirSync(OUT_DIR, { recursive: true });
+    const md = renderMarkdown(boards, combined, window, excluded, sitStats);
+    writeFileSync(join(OUT_DIR, 'work-mix-report.md'), md);
+    writeFileSync(join(OUT_DIR, 'work-mix-report.html'), renderHtml(boards, combined, window, examples, excluded, sitStats));
+
+    const csvCols = ['board', 'sprint', 'measured', 'key', 'type', 'summary', 'category', 'rule', 'source', 'sp', 'hours', 'unplanned', 'arrivalSprint', 'arrivedDay', 'sit', 'sitSupport', 'role', 'appCategory'];
     const csvCell = v => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
     writeFileSync(join(OUT_DIR, 'work-mix-issues.csv'), [
         csvCols.join(','),
-        ...everyRow.map(r => csvCols.map(c => csvCell(c === 'hours' ? f1(r[c]) : r[c])).join(',')),
+        ...everyRow.map(r => csvCols.map(c => csvCell(c === 'hours' ? f1(r[c]) : (r[c] ?? ''))).join(',')),
     ].join('\n'));
 
     console.log('\n' + md);
