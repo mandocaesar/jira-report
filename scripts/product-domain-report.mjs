@@ -199,6 +199,17 @@ async function main() {
                 summary: i.fields.summary ?? '',
                 ownDomain: domainOf(i).join('; '), domain: domains[0] ?? 'Untagged', group: groupOf(domains[0] ?? 'Untagged'), multi: domains.length > 1, domainSource: source,
                 epicKey: epic?.key ?? '', epic: epic ? (epic.fields.summary ?? '') : '(no epic)',
+                ...(() => {
+                    // Highest non-epic ancestor: where a domain tag would cover this ticket.
+                    let top = i;
+                    for (let depth = 0; depth < 3; depth++) {
+                        const pk = top.fields.parent?.key;
+                        const p = pk ? lookup.get(pk) : null;
+                        if (!p || p.fields.issuetype?.name === 'Epic') break;
+                        top = p;
+                    }
+                    return { topKey: top.key, topSummary: top.fields.summary ?? '', topType: top.fields.issuetype?.name ?? '' };
+                })(),
             });
         }
     }
@@ -283,14 +294,104 @@ async function main() {
     const multi = rows.filter(r => r.multi).length;
     if (multi) out.push(`${multi} tickets carry more than one domain; each is counted under its first.`, '');
 
+
+    // 5. Tagging fixes — a checklist, each item with a suggested domain
+    const firstOwn = r => (r.ownDomain ? r.ownDomain.split('; ')[0] : null);
+    const mostCommon = list => {
+        const m = new Map();
+        for (const v of list) if (v) m.set(v, (m.get(v) ?? 0) + 1);
+        const best = [...m.entries()].sort((a, x) => x[1] - a[1])[0];
+        return best ? { value: best[0], n: best[1], of: list.filter(Boolean).length } : null;
+    };
+    const squadDefault = new Map(squads.map(sq => [sq, mostCommon(rows.filter(r => r.squad === sq && r.domain !== 'Untagged').map(r => r.domain))?.value ?? '—']));
+    /** Majority of the tickets' own tags if there are any; otherwise the squad's usual domain. */
+    const suggest = (rs, squad) => {
+        const own = mostCommon(rs.map(firstOwn));
+        if (own && own.of >= 3) {
+            const share = own.n / own.of;
+            return { domain: own.value, confidence: share >= 0.8 ? 'High' : share >= 0.5 ? 'Medium' : 'Low', basis: `${own.n} of ${own.of} tagged tickets` };
+        }
+        if (own) return { domain: own.value, confidence: 'Low', basis: `only ${own.of} tagged ticket${own.of > 1 ? 's' : ''}` };
+        return { domain: squadDefault.get(squad), confidence: 'Low', basis: `nothing tagged; ${squad}'s usual domain` };
+    };
+    const fixRows = [];
+    const byEpic = new Map();
+    for (const r of rows) if (r.epicKey) (byEpic.get(r.epicKey) ?? byEpic.set(r.epicKey, []).get(r.epicKey)).push(r);
+
+    // A. Epics with no Product Domain of their own
+    const untaggedEpics = [...byEpic.entries()]
+        .filter(([k]) => domainOf(lookup.get(k)).length === 0)
+        .map(([k, rs]) => {
+            const squadsOf = [...new Set(rs.map(r => r.squad))];
+            const mainSquad = mostCommon(rs.map(r => r.squad)).value;
+            return { key: k, name: rs[0].epic, rs, squads: squadsOf, untagged: rs.filter(r => r.domain === 'Untagged').length, ...suggest(rs, mainSquad) };
+        })
+        .sort((a, x) => x.untagged - a.untagged || x.rs.length - a.rs.length);
+    // B. Epics tagged, but many of their tickets carry a different domain
+    const conflicts = [...byEpic.entries()]
+        .map(([k, rs]) => {
+            const epicDomain = domainOf(lookup.get(k))[0];
+            if (!epicDomain) return null;
+            const differing = rs.filter(r => firstOwn(r) && firstOwn(r) !== epicDomain);
+            // A real disagreement: at least 5 tickets, or at least 3 that are 20%+ of the epic.
+            if (!(differing.length >= 5 || (differing.length >= 3 && differing.length / rs.length >= 0.2))) return null;
+            const other = mostCommon(differing.map(firstOwn));
+            return { key: k, name: rs[0].epic, rs, epicDomain, differing: differing.length, other, squads: [...new Set(differing.map(r => r.squad))] };
+        })
+        .filter(Boolean)
+        .sort((a, x) => x.differing - a.differing);
+    // C. Untagged tickets under no epic, grouped by the parent a tag would cover
+    const orphanGroups = new Map();
+    for (const r of rows.filter(r => !r.epicKey && r.domain === 'Untagged')) {
+        const k = `${r.squad}|${r.topKey}`;
+        (orphanGroups.get(k) ?? orphanGroups.set(k, { squad: r.squad, key: r.topKey, name: r.topSummary, type: r.topType, rs: [] }).get(k)).rs.push(r);
+    }
+    // Ad-hoc buckets and tech/ops work have no product to belong to; giving them the
+    // squad's usual domain would relabel platform work as product work.
+    const NO_PRODUCT = /\b(ad[- ]?hoc|technical|tech initiative|housekeeping|gitlab|argo ?cd|httproute|ingress|nginx|pipeline|log(ging)?|newbie|documentation|onboarding|sprint review|sprint planning|activity)\b/i;
+    const orphans = [...orphanGroups.values()]
+        .map(g => ({ ...g, noProduct: NO_PRODUCT.test(g.name) }))
+        .sort((a, x) => x.rs.length - a.rs.length);
+    const orphanSuggestion = g => (g.noProduct ? 'Ad hoc / tech work — decide' : squadDefault.get(g.squad));
+
+    const covered = untaggedEpics.reduce((a, e) => a + e.untagged, 0);
+    const orphanTickets = orphans.reduce((a, g) => a + g.rs.length, 0);
+    out.push('## 5. Tagging fixes', '');
+    out.push(`Of the ${src('none').toLocaleString('en-US')} untagged tickets, ${covered.toLocaleString('en-US')} sit under an epic with no Product Domain (list A) and ${orphanTickets.toLocaleString('en-US')} sit under no epic at all (list C). Tagging the epic or parent fixes all of its tickets at once. Suggested domains come from the majority of the tickets' own tags; where nothing is tagged it falls back to the squad's usual domain (Low confidence — check before applying). The full checklist is in tagging-fixes.csv.`, '');
+
+    out.push(`### A. Tag these epics (${untaggedEpics.length} epics without a Product Domain)`, '');
+    out.push(table(['Epic', 'Squads', 'Tickets', 'Untagged now', 'Suggested domain', 'Confidence', 'Based on'],
+        untaggedEpics.slice(0, 25).map(e => [`${e.key} ${e.name.replace(/\|/g, '/').slice(0, 70)}`, e.squads.join(', '), e.rs.length, e.untagged, e.domain, e.confidence, e.basis]),
+        ['l', 'l', 'r', 'r', 'l', 'l', 'l']), '');
+    if (untaggedEpics.length > 25) out.push(`…and ${untaggedEpics.length - 25} more in tagging-fixes.csv.`, '');
+
+    out.push(`### B. Check these epics — tickets disagree with the epic's own tag (${conflicts.length})`, '');
+    out.push(conflicts.length ? table(['Epic', 'Epic is tagged', 'Tickets tagged differently', 'Mostly as', 'In squads'],
+        conflicts.slice(0, 20).map(c => [`${c.key} ${c.name.replace(/\|/g, '/').slice(0, 70)}`, c.epicDomain, `${c.differing} of ${c.rs.length}`, c.other?.value ?? '', c.squads.join(', ')]),
+        ['l', 'l', 'r', 'l', 'l']) : '_None._', '');
+
+    out.push(`### C. Untagged work with no epic — tag the parent or link it to an epic (${orphans.length} groups)`, '');
+    out.push(table(['Squad', 'Parent', 'Type', 'Untagged tickets', 'Suggested domain'],
+        orphans.slice(0, 25).map(g => [g.squad, `${g.key} ${g.name.replace(/\|/g, '/').slice(0, 70)}`, g.type, g.rs.length, orphanSuggestion(g)]),
+        ['l', 'l', 'l', 'r', 'l']), '');
+    if (orphans.length > 25) out.push(`…and ${orphans.length - 25} more in tagging-fixes.csv.`, '');
+    const np = orphans.filter(g => g.noProduct);
+    out.push(`${np.reduce((a, g) => a + g.rs.length, 0).toLocaleString('en-US')} of these ${orphanTickets.toLocaleString('en-US')} tickets (${np.length} groups) are ad-hoc buckets or tech/ops work. Some belong to one product (tag them); ad-hoc buckets and platform-wide work span products or have none — either add a domain for shared/platform work, or report them as their own column instead of "Untagged".`, '');
+
+    for (const e of untaggedEpics) fixRows.push({ list: 'A', action: 'Set Product Domain on epic', key: e.key, summary: e.name, squads: e.squads.join('; '), tickets: e.rs.length, untagged: e.untagged, suggested: e.domain, confidence: e.confidence, basis: e.basis });
+    for (const c of conflicts) fixRows.push({ list: 'B', action: `Check: epic tagged ${c.epicDomain}, ${c.differing} tickets tagged otherwise`, key: c.key, summary: c.name, squads: c.squads.join('; '), tickets: c.rs.length, untagged: 0, suggested: c.other?.value ?? '', confidence: '', basis: `${c.differing} of ${c.rs.length} tickets` });
+    for (const g of orphans) fixRows.push({ list: 'C', action: g.key === g.rs[0].key && g.rs.length === 1 ? 'Tag ticket or link to an epic' : 'Tag parent or link it to an epic', key: g.key, summary: g.name, squads: g.squad, tickets: g.rs.length, untagged: g.rs.length, suggested: orphanSuggestion(g), confidence: g.noProduct ? '' : 'Low', basis: g.noProduct ? 'ad hoc / tech work' : `${g.squad}'s usual domain` });
+
     mkdirSync(OUT_DIR, { recursive: true });
     const md = out.join('\n');
     writeFileSync(join(OUT_DIR, 'product-domain-report.md'), md);
     const cols = ['squad', 'sprint', 'key', 'type', 'status', 'group', 'domain', 'domainSource', 'ownDomain', 'epicKey', 'epic', 'summary'];
     const csv = v => (/[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
     writeFileSync(join(OUT_DIR, 'product-domain-tickets.csv'), [cols.join(','), ...rows.map(r => cols.map(c => csv(r[c] ?? '')).join(','))].join('\n'));
+    const fixCols = ['list', 'action', 'key', 'summary', 'squads', 'tickets', 'untagged', 'suggested', 'confidence', 'basis'];
+    writeFileSync(join(OUT_DIR, 'tagging-fixes.csv'), [fixCols.join(','), ...fixRows.map(r => fixCols.map(c => csv(r[c] ?? '')).join(','))].join('\n'));
     console.log('\n' + md);
-    console.log(`\nWrote product-domain-report.md and product-domain-tickets.csv to ${OUT_DIR}`);
+    console.log(`\nWrote product-domain-report.md, product-domain-tickets.csv and tagging-fixes.csv to ${OUT_DIR}`);
 }
 
 main().catch(err => { console.error(err); process.exit(1); });
