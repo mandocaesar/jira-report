@@ -117,6 +117,9 @@ export function computeVelocity(sprint: Sprint, issues: JiraIssue[]): SprintVelo
     const { addedMidSprint: added, pointsAtStart: committedPts } = analyzeIssueChangelog(issue, sprint, startDayEnd);
     const done = issue.fields.status?.statusCategory?.name === 'Done';
     breakdown[cat].count++;
+    // Safe to add unconditionally: analyzeIssueChangelog returns pointsAtStart 0
+    // for anything added mid-sprint, so scope creep cannot reach a committed
+    // total. test/tripwire/velocity.test.ts locks that invariant.
     breakdown[cat].committed += committedPts;
     if (done) breakdown[cat].actual += currentPts;
     if (added) { breakdown[cat].addedMidSprint += currentPts; breakdown[cat].addedMidSprintCount++; addedMidSprintPoints += currentPts; addedMidSprintCount++; }

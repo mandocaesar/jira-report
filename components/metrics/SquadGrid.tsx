@@ -67,7 +67,7 @@ export default function SquadGrid() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {squadList.map((squad) => (
-                    <Link key={squad.id} href={`/metrics/squad/${squad.id}`}>
+                    <Link key={squad.id} href={`/organisation/squads/${squad.id}`}>
                         <div className="bg-muted/30 rounded-xl p-5 border border-border hover:border-purple-500/40 transition-all duration-200 cursor-pointer group">
                             {/* Squad Name & Department */}
                             <div className="flex items-start justify-between mb-3">

@@ -6,7 +6,7 @@
 import { Prisma } from '@prisma/client';
 import { prisma, isDatabaseAvailable } from './db';
 
-export type SnapshotKind = 'check' | 'performance' | 'em-report';
+export type SnapshotKind = 'check' | 'performance' | 'em-report' | 'sprint-facts';
 
 export async function getSnapshot<T>(boardId: number, sprintId: number, kind: SnapshotKind): Promise<{ payload: T; computedAt: Date } | null> {
     if (!isDatabaseAvailable() || !prisma) return null;

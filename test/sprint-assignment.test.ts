@@ -31,6 +31,38 @@ describe('computeAssignment', () => {
     expect(a.carryOver).toBe(1);
   });
 
+  it('deliveredFromCommitted excludes work added mid-sprint', () => {
+    const r = computeAssignment(sprint, [
+      makeIssue({ assigneeId: 'a', sp: 5, done: true }),                                      // committed + done
+      makeIssue({ assigneeId: 'a', sp: 3, done: true, created: '2026-06-18T04:00:00.000Z' }), // added + done
+      makeIssue({ assigneeId: 'a', sp: 2, done: false }),                                     // committed, not done
+    ]);
+    const a = r.perMember.get('a')!;
+    expect(a.delivered).toBe(8);                 // everything finished
+    expect(a.deliveredFromCommitted).toBe(5);    // only the planned half
+    expect(r.team.deliveredFromCommitted).toBe(5);
+  });
+
+  it('deliveredFromCommitted counts current points, not points at sprint start', () => {
+    // Committed at 3 SP, re-estimated to 8 mid-sprint, then finished. The plan was
+    // sized at 3 but 8 SP of work actually shipped from the commitment.
+    const r = computeAssignment(sprint, [
+      makeIssue({ assigneeId: 'a', sp: 8, done: true, changelog: pointsChangedChangelog('2026-06-19T04:00:00.000Z', 3, 8) }),
+    ]);
+    const a = r.perMember.get('a')!;
+    expect(a.assignedAtStart).toBe(3);
+    expect(a.deliveredFromCommitted).toBe(8);
+  });
+
+  it('deliveredFromCommitted is zero when nothing committed was finished', () => {
+    const r = computeAssignment(sprint, [
+      makeIssue({ assigneeId: 'a', sp: 4, done: false }),
+      makeIssue({ assigneeId: 'a', sp: 6, done: true, created: '2026-06-18T04:00:00.000Z' }),
+    ]);
+    expect(r.perMember.get('a')!.deliveredFromCommitted).toBe(0);
+    expect(r.team.deliveredFromCommitted).toBe(0);
+  });
+
   it('unassigned issues aggregate under UNASSIGNED', () => {
     const r = computeAssignment(sprint, [makeIssue({ assigneeId: null, sp: 3 })]);
     expect(r.perMember.get('UNASSIGNED')!.assignedAtStart).toBe(3);
@@ -118,6 +150,26 @@ describe('computeBufferReport', () => {
     const b = computeBufferReport(soloCapacity, assignment);
     expect(b.assignedAtStart).toBe(5);
     expect(b.buffer).toBe(5); // 10 − 5
+  });
+
+  it('delivered totals are roster-only, like every other team total', () => {
+    const soloCapacity: SprintCapacityDays = {
+      sprintWorkingDays: 10,
+      teamTheoreticalMandays: 10,
+      members: [
+        { accountId: 'a', name: 'A', role: 'engineer', title: 't', excluded: false, sprintWorkingDays: 10, leaveDays: 0, allocationFactor: 1, theoreticalMandays: 10 },
+      ],
+    };
+    const assignment = computeAssignment(sprint, [
+      makeIssue({ assigneeId: 'a', sp: 5, done: true }),
+      makeIssue({ assigneeId: 'a', sp: 2, done: true, created: '2026-06-18T04:00:00.000Z' }),
+      makeIssue({ assigneeId: 'z', sp: 9, done: true }),   // stranger, not on the roster
+    ]);
+    expect(assignment.team.deliveredFromCommitted).toBe(14); // leaks the stranger
+    const b = computeBufferReport(soloCapacity, assignment);
+    expect(b.delivered).toBe(7);                 // 5 committed + 2 added, roster only
+    expect(b.deliveredFromCommitted).toBe(5);    // roster only
+    expect(b.perMember[0].deliveredFromCommitted).toBe(5);
   });
 
   it('overload when buffer is already negative at sprint start', () => {

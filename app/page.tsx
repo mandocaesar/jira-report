@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useEffect, useRef, Suspense } from 'react';
+import { useState, useCallback, useEffect, useRef, Suspense, lazy } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import ContextBar from '@/components/ContextBar';
 import type { Sprint } from '@/types';
@@ -17,6 +17,20 @@ import DeliveryAccuracy from '@/components/sprint/DeliveryAccuracy';
 import ReportView from '@/components/report/ReportView';
 import PlanView from '@/components/plan/PlanView';
 import { SprintReportData } from '@/types';
+import { Spinner } from '@/components/ui/Spinner';
+
+// Both pull in recharts (~550kB). Loading them lazily keeps that out of the
+// initial Home bundle for the Check tab, which is where most visits stop.
+const TrendsView = lazy(() => import('@/components/trends/TrendsView'));
+const FlowMetrics = lazy(() => import('@/components/sprint/FlowMetrics'));
+
+function LazyFallback() {
+  return (
+    <div className="flex items-center justify-center py-16">
+      <Spinner size="md" />
+    </div>
+  );
+}
 
 function HomeInner() {
   const router = useRouter();
@@ -26,7 +40,7 @@ function HomeInner() {
   // Sprint to apply once the board's sprint list arrives: an explicit id (from
   // the URL) or 'auto' (pick the active sprint, else the latest closed one).
   const pendingSprintRef = useRef<number | 'auto'>('auto');
-  const [view, setView] = useState<'check' | 'report' | 'plan'>('check');
+  const [view, setView] = useState<'check' | 'report' | 'plan' | 'trends'>('check');
   const [sprintData, setSprintData] = useState<SprintSummary | null>(null);
   const [reportData, setReportData] = useState<SprintReportData | null>(null);
   const [jiraDomain, setJiraDomain] = useState<string>('');
@@ -94,16 +108,31 @@ function HomeInner() {
   };
 
   // ── Context restore: URL params win, then last-used squad from localStorage ──
+  // This page is statically prerendered, so useSearchParams() is empty on the
+  // server and on the first client render — a one-shot effect here read nothing
+  // and silently fell through to localStorage, which is why ?view= deep links
+  // landed on Check about half the time. Re-run as the params arrive; only the
+  // localStorage fallback is one-shot.
+  const restoredRef = useRef(false);
   useEffect(() => {
     const urlBoard = parseInt(searchParams.get('board') || '');
     const urlSprint = parseInt(searchParams.get('sprint') || '');
     const urlView = searchParams.get('view');
-    if (urlView === 'report' || urlView === 'plan') setView(urlView);
+
     if (!isNaN(urlBoard)) {
-      pendingSprintRef.current = !isNaN(urlSprint) ? urlSprint : 'auto';
-      setSelectedBoardId(urlBoard);
+      restoredRef.current = true;
+      if (urlView === 'report' || urlView === 'plan' || urlView === 'trends') setView(urlView);
+      // Guarded: the URL-sync effect below rewrites these params on every
+      // selection change, and re-applying the board would reset the sprint.
+      if (urlBoard !== selectedBoardId) {
+        pendingSprintRef.current = !isNaN(urlSprint) ? urlSprint : 'auto';
+        setSelectedBoardId(urlBoard);
+      }
       return;
     }
+
+    if (restoredRef.current) return;
+    restoredRef.current = true;
     try {
       const saved = JSON.parse(localStorage.getItem('lastContext') || 'null');
       if (saved?.boardId) {
@@ -112,7 +141,7 @@ function HomeInner() {
       }
     } catch { /* corrupted localStorage — start blank */ }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [searchParams]);
 
   // ── Keep URL + localStorage in sync with the selection ──
   useEffect(() => {
@@ -266,18 +295,7 @@ function HomeInner() {
                   </button>
                 </>
               )}
-              <button
-                onClick={async () => {
-                  await fetch('/api/auth/logout', { method: 'POST' });
-                  window.location.href = '/login';
-                }}
-                className="px-4 py-2 text-sm text-muted-foreground hover:text-foreground border border-border hover:border-foreground/50 rounded-lg transition-all duration-200 flex items-center gap-2"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-                </svg>
-                Logout
-              </button>
+              {/* Logout lives in the sidebar footer — one place only */}
             </div>
           </div>
         </div>
@@ -296,7 +314,7 @@ function HomeInner() {
           />
           {selectedBoardId && selectedSprintId && (
             <div role="tablist" aria-label="Sprint views" className="flex gap-1 mt-3 border-b border-border">
-              {(['check', 'report', 'plan'] as const).map(v => (
+              {(['check', 'report', 'plan', 'trends'] as const).map(v => (
                 <button
                   key={v}
                   role="tab"
@@ -306,7 +324,7 @@ function HomeInner() {
                     ? 'border-purple-500 text-purple-400'
                     : 'border-transparent text-muted-foreground hover:text-foreground'}`}
                 >
-                  {v === 'check' ? 'Check' : v === 'report' ? 'Report' : 'Plan'}
+                  {v === 'check' ? 'Check' : v === 'report' ? 'Report' : v === 'plan' ? 'Plan' : 'Trends'}
                 </button>
               ))}
             </div>
@@ -351,6 +369,21 @@ function HomeInner() {
           <PlanView boardId={selectedBoardId} sprintId={selectedSprintId} />
         )}
 
+        {view === 'trends' && selectedBoardId && (
+          <Suspense fallback={<LazyFallback />}>
+          <TrendsView
+            boardId={selectedBoardId}
+            onOpenSprint={(sprintId) => {
+              // Trends is squad-wide; opening a sprint hands it to the context bar
+              // so Check, Report and Plan all follow along. handleSprintChange (not
+              // setSelectedSprintId) because Check needs the sprint payload loaded.
+              handleSprintChange(sprintId);
+              setView('check');
+            }}
+          />
+          </Suspense>
+        )}
+
         {view === 'check' && sprintData && !loading && (
           <div className="space-y-4 md:space-y-8 animate-fadeIn">
             {/* Sprint Summary */}
@@ -361,6 +394,14 @@ function HomeInner() {
             {selectedBoardId && selectedSprintId && (
               <CollapsibleSection title="Delivery & Accuracy" defaultOpen={false}>
                 <DeliveryAccuracy boardId={selectedBoardId} sprintId={selectedSprintId} />
+              </CollapsibleSection>
+            )}
+
+            {selectedBoardId && selectedSprintId && (
+              <CollapsibleSection title="Flow Metrics" defaultOpen={false}>
+                <Suspense fallback={<LazyFallback />}>
+                  <FlowMetrics boardId={selectedBoardId} sprintId={selectedSprintId} />
+                </Suspense>
               </CollapsibleSection>
             )}
 
@@ -479,7 +520,7 @@ function HomeInner() {
       {/* Footer */}
       <footer className="border-t border-border bg-background/50 backdrop-blur-xl mt-20">
         <div className="px-3 sm:px-4 md:px-6 py-6 text-center text-sm text-muted-foreground">
-          <p>Powered by Jira API and Indonesian Holiday API</p>
+          <p>Powered by the Jira API · holidays from the Holidays calendar in Setup</p>
         </div>
       </footer>
 

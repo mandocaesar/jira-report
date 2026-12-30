@@ -11,13 +11,20 @@ export interface MemberAssignment {
   assignedAtStart: number;
   addedDuringSprint: number;
   delivered: number;
+  /**
+   * Delivered SP that was part of the sprint's original commitment — done, and
+   * not added mid-sprint. `delivered` counts everything finished, so it rewards
+   * a team that dropped its plan and shipped unplanned work instead; this is the
+   * number that answers "did we do what we said we would".
+   */
+  deliveredFromCommitted: number;
   adhocDelivered: number;
   carryOver: number;
 }
 
 export interface AssignmentResult {
   perMember: Map<string, MemberAssignment>;
-  team: { assignedAtStart: number; addedDuringSprint: number; delivered: number; adhocDelivered: number; carryOver: number };
+  team: { assignedAtStart: number; addedDuringSprint: number; delivered: number; deliveredFromCommitted: number; adhocDelivered: number; carryOver: number };
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -25,11 +32,11 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export function computeAssignment(sprint: Sprint, issues: JiraIssue[]): AssignmentResult {
   const startDayEnd = (() => { const d = new Date(sprint.startDate); d.setHours(23, 59, 59, 999); return d.getTime(); })();
   const perMember = new Map<string, MemberAssignment>();
-  const team = { assignedAtStart: 0, addedDuringSprint: 0, delivered: 0, adhocDelivered: 0, carryOver: 0 };
+  const team = { assignedAtStart: 0, addedDuringSprint: 0, delivered: 0, deliveredFromCommitted: 0, adhocDelivered: 0, carryOver: 0 };
 
   const entry = (accountId: string): MemberAssignment => {
     if (!perMember.has(accountId)) {
-      perMember.set(accountId, { accountId, assignedAtStart: 0, addedDuringSprint: 0, delivered: 0, adhocDelivered: 0, carryOver: 0 });
+      perMember.set(accountId, { accountId, assignedAtStart: 0, addedDuringSprint: 0, delivered: 0, deliveredFromCommitted: 0, adhocDelivered: 0, carryOver: 0 });
     }
     return perMember.get(accountId)!;
   };
@@ -64,6 +71,10 @@ export function computeAssignment(sprint: Sprint, issues: JiraIssue[]): Assignme
     if (done) {
       m.delivered += points;
       team.delivered += points;
+      if (!addedMidSprint) {
+        m.deliveredFromCommitted += points;
+        team.deliveredFromCommitted += points;
+      }
       if (isAdhocIssue(issue)) {
         m.adhocDelivered += points;
         team.adhocDelivered += points;
@@ -78,12 +89,14 @@ export function computeAssignment(sprint: Sprint, issues: JiraIssue[]): Assignme
     m.assignedAtStart = round2(m.assignedAtStart);
     m.addedDuringSprint = round2(m.addedDuringSprint);
     m.delivered = round2(m.delivered);
+    m.deliveredFromCommitted = round2(m.deliveredFromCommitted);
     m.adhocDelivered = round2(m.adhocDelivered);
     m.carryOver = round2(m.carryOver);
   }
   team.assignedAtStart = round2(team.assignedAtStart);
   team.addedDuringSprint = round2(team.addedDuringSprint);
   team.delivered = round2(team.delivered);
+  team.deliveredFromCommitted = round2(team.deliveredFromCommitted);
   team.adhocDelivered = round2(team.adhocDelivered);
   team.carryOver = round2(team.carryOver);
 
@@ -95,12 +108,18 @@ export interface BufferReport {
   assignedAtStart: number;
   buffer: number;
   addedDuringSprint: number;
+  /** Roster-only delivered SP — everything finished, planned or not. */
+  delivered: number;
+  /** Roster-only delivered SP that was committed at sprint start. */
+  deliveredFromCommitted: number;
   overloadSP: number;
   verdict: 'fit' | 'overload';
   perMember: Array<{
     accountId: string; name: string;
     theoreticalMandays: number; assignedAtStart: number;
-    buffer: number; addedDuringSprint: number; overloadSP: number;
+    buffer: number; addedDuringSprint: number;
+    delivered: number; deliveredFromCommitted: number;
+    overloadSP: number;
   }>;
 }
 
@@ -118,6 +137,8 @@ export function computeBufferReport(capacity: SprintCapacityDays, assignment: As
       assignedAtStart,
       buffer,
       addedDuringSprint,
+      delivered: a?.delivered ?? 0,
+      deliveredFromCommitted: a?.deliveredFromCommitted ?? 0,
       overloadSP,
     };
   });
@@ -129,6 +150,8 @@ export function computeBufferReport(capacity: SprintCapacityDays, assignment: As
   const assignedAtStart = round2(memberRows.reduce((s, m) => s + m.assignedAtStart, 0));
   const buffer = round2(theoreticalMandays - assignedAtStart);
   const addedDuringSprint = round2(memberRows.reduce((s, m) => s + m.addedDuringSprint, 0));
+  const delivered = round2(memberRows.reduce((s, m) => s + m.delivered, 0));
+  const deliveredFromCommitted = round2(memberRows.reduce((s, m) => s + m.deliveredFromCommitted, 0));
   const overloadSP = round2(Math.max(0, addedDuringSprint - Math.max(0, buffer)));
 
   return {
@@ -136,6 +159,8 @@ export function computeBufferReport(capacity: SprintCapacityDays, assignment: As
     assignedAtStart,
     buffer,
     addedDuringSprint,
+    delivered,
+    deliveredFromCommitted,
     overloadSP,
     verdict: overloadSP > 0 ? 'overload' : 'fit',
     perMember: memberRows,
